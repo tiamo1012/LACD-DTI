@@ -1,12 +1,7 @@
 # -*- coding: utf-8 -*-
-import math
-import torch
+
 from GCN import *
-import numpy as np
-import torch.nn as nn
 from loaddata_utils import *
-import torch.nn.functional as F
-from torch.autograd import Variable
 
 device = "cuda:0" if torch.cuda.is_available() else "cpu"
 if device == "cuda:0":
@@ -89,22 +84,23 @@ class CHLDTI(nn.Module):
 
     def SGC(self, feature, adj):
 
-        # adj = adj + (torch.eye(adj.shape[0]).cuda()) * 2
         adj = adj + (torch.eye(adj.shape[0]).to(device)) * 2
         deg = torch.sum(adj, dim=1)
         deg[deg <= 1e-10] = 1
         deg_inv = deg.pow(-0.5)
-        # deg_inv = deg_inv * torch.eye(adj.shape[0]).type(torch.FloatTensor).cuda()
+
         deg_inv = deg_inv * torch.eye(adj.shape[0]).type(torch.FloatTensor).to(device)
         adj = torch.mm(deg_inv, adj)
         adj = torch.mm(adj, deg_inv).type(torch.FloatTensor)
 
-        # output = torch.mm(adj.cuda(), feature.cuda())
         output = torch.mm(adj.to(device), feature.to(device))
 
         return output
 
     def forward(self, node_num, drug_vec, protein_vec, protein_drug, drug_protein, HyGraph_Drug, HyGraph_protein, dateset_index, data, HyGraph_Structure_DPP, iftrain=True, d=None, p=None):
+
+        node_num_0 = int(node_num[0])
+        node_num_1 = int(node_num[1])
 
         drug1 = F.relu(self.linear_d1(drug_vec))
         drug2 = F.relu(self.linear_d2(drug1))
@@ -115,12 +111,12 @@ class CHLDTI(nn.Module):
         protein3 = F.relu(self.linear_p3(protein2))
         feature = torch.cat((drug3, protein3), dim=0)
 
-        # HyGraph_ToGraph = torch.zeros((node_num[0] + node_num[1], node_num[0] + node_num[1])).cuda()
-        HyGraph_ToGraph = torch.zeros((node_num[0] + node_num[1], node_num[0] + node_num[1])).to(device)
-        HyGraph_ToGraph[:node_num[0], node_num[0]:] = drug_protein
-        HyGraph_ToGraph[node_num[0]:, :node_num[0]] = protein_drug
-        HyGraph_ToGraph[:node_num[0], :node_num[0]] = HyGraph_Drug
-        HyGraph_ToGraph[node_num[0]:, node_num[0]:] = HyGraph_protein
+        # HyGraph_ToGraph = torch.zeros((node_num_0 + node_num_1, node_num_0 + node_num_1)).cuda()
+        HyGraph_ToGraph = torch.zeros((node_num_0 + node_num_1, node_num_0 + node_num_1)).to(device)
+        HyGraph_ToGraph[:node_num_0, node_num_0:] = drug_protein
+        HyGraph_ToGraph[node_num_0:, :node_num_0] = protein_drug
+        HyGraph_ToGraph[:node_num_0, :node_num_0] = HyGraph_Drug
+        HyGraph_ToGraph[node_num_0:, node_num_0:] = HyGraph_protein
 
 
         adj = HyGraph_ToGraph

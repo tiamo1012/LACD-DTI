@@ -1,31 +1,25 @@
-import os
-import torch
 import warnings
-import numpy as np
-from model import *
 from tqdm import tqdm
-import torch.nn as nn
-from loaddata_utils import *
-import torch.nn.functional as F
-from hypergraph_utils import generate_G_from_H
-from hypergraph_utils import construct_H_with_KNN
-from sklearn.metrics import roc_auc_score, f1_score
-from scipy.spatial.distance import pdist, squareform
-from sklearn.metrics.pairwise import cosine_similarity as cos
 from Structe_DPP_HyperGraph import HyGraph_Matrix_DPP_Structure
+from hypergraph_utils import generate_G_from_H
+from model import *
 
 warnings.filterwarnings("ignore")
 seed = 47
 args = setup(default_configure, seed)
+
+# 均写在model.py中
 in_size = 512
 hidden_size = 256
 out_size = 128
-dropout = 0.5
-lr = 0.0003
-weight_decay = 1e-10
-epochs = 800
-reg_loss_co = 0.0002
-fold = 0
+
+dropout = 0.5  # 写在model代码内部的
+lr = 0.0003  # 初始化优化器时使用
+weight_decay = 1e-10  # 初始化优化器时使用
+epochs = 800  # 限制总训练次数
+reg_loss_co = 0.0002  # 计算loss时使用
+fold = 5  # 写在get_cross代码中的
+
 dir = "../modelSave"
 
 args['device'] = "cuda:0" if torch.cuda.is_available() else "cpu"
@@ -36,31 +30,36 @@ if device == "cuda:0":
     torch.set_default_device('cuda')
     torch.cuda.set_device(device)
 
-for name in ["Luo"]:
+for name in ["Zheng"]:
     # for name in ["Luo","Es","GPCRs","ICs","NRs", "Zheng"]:
     # dataName: Luo Es GPCRs ICs NRs Zheng
+    print("run on {}".format(name))
     node_num, drug_protein, protein_drug, dtidata = load_dataset(name)
     dti_label = torch.tensor(dtidata[:, 2:3], device=device)
 
-    hd = torch.randn((node_num[0], node_num[0]), device=device)
-    hp = torch.randn((node_num[1], node_num[1]), device=device)
+    node_num_0 = int(node_num[0])
+    node_num_1 = int(node_num[1])
 
-    drug_protein_eye = torch.cat((drug_protein, torch.eye(node_num[0], device=device)), dim=1)
-    protein_drug_eye = torch.cat((protein_drug, torch.eye(node_num[1], device=device)), dim=1)
+    hd = torch.randn((node_num_0, node_num_0)).to(device)
+    hp = torch.randn((node_num_1, node_num_1)).to(device)
 
-    HyGraph_Drug = generate_G_from_H(drug_protein_eye).to(args['device'])
-    HyGraph_protein = generate_G_from_H(protein_drug_eye).to(args['device'])
+    drug_protein_eye = torch.cat((drug_protein, torch.eye(node_num_0, device=device)), dim=1)
+    protein_drug_eye = torch.cat((protein_drug, torch.eye(node_num_1, device=device)), dim=1)
 
-    drug_protein = drug_protein.to(args['device'])
-    protein_drug = protein_drug.to(args['device'])
+    HyGraph_Drug = generate_G_from_H(drug_protein_eye).to(device)
+    HyGraph_protein = generate_G_from_H(protein_drug_eye).to(device)
 
-    features_d = hd.to(args['device'])
-    features_p = hp.to(args['device'])
+    drug_protein = drug_protein.to(device)
+    protein_drug = protein_drug.to(device)
 
-    data = dtidata.to(args['device'])
-    label = dti_label.to(args['device'])
+    features_d = hd.to(device)
+    features_p = hp.to(device)
 
-    HyGraph_Structure_DPP = HyGraph_Matrix_DPP_Structure(data, node_num[0], node_num[1]).to(args['device'])
+    data = dtidata.to(device)
+    label = dti_label.to(device)
+
+    # 下面语句需要时间长
+    HyGraph_Structure_DPP = HyGraph_Matrix_DPP_Structure(data, node_num_0, node_num_1).to(device)
 
 
     def main(tr, te, seed):
@@ -82,12 +81,12 @@ for name in ["Luo"]:
             #     os.makedirs(f"{dir}")
 
             model = CHLDTI(
-                num_protein=node_num[1],
-                num_drug=node_num[0],
+                num_protein=node_num_1,
+                num_drug=node_num_0,
                 num_hidden1=512,
                 num_hidden2=256,
                 num_out=128,
-            ).to(args['device'])
+            ).to(device)
             # model.load_state_dict(torch.load(f"{dir}/net{i}.pth"))
             optim = torch.optim.Adam(lr=lr, weight_decay=weight_decay, params=model.parameters())
             best_acc = 0
@@ -126,11 +125,15 @@ for name in ["Luo"]:
         optim.zero_grad()
         loss.backward()
         optim.step()
+
         # print(f"{epoch} epoch loss  {loss:.4f} train is acc  {train_acc:.4f}, task1 roc is {task1_roc:.4f},")
-        if epoch % 10 == 0:
+
+        # 调整：每训练多少次测试一次
+        if epoch % 50 == 0:
             te_acc, te_task1_roc1, te_task1_pr, te_task1_f1 = main_test(model, d, p, test_index, epoch, fold)
         else:
             te_acc, te_task1_roc1, te_task1_pr, te_task1_f1 = 0,0,0,0
+        # 每次训练之后都进行测试
         # te_acc, te_task1_roc1, te_task1_pr, te_task1_f1 = main_test(model, d, p, test_index, epoch, fold)
 
         return loss.item(), train_acc, task1_roc, te_acc, te_task1_roc1, te_task1_pr, te_task1_f1
@@ -148,7 +151,7 @@ for name in ["Luo"]:
 
 
         # 原代码下面部分注释起来了的
-        if epoch == 799:
+        if epoch == epochs-1:
             f = open(f"{fold}out.txt","w",encoding="utf-8")
             for o in (out.argmax(dim=1) == label[test_index].reshape(-1)):
                 f.write(f"{o}\n")

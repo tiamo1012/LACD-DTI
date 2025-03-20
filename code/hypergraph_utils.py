@@ -1,6 +1,5 @@
-import numpy
-import torch
 import numpy as np
+import torch
 
 device = "cuda:0" if torch.cuda.is_available() else "cpu"
 if device == "cuda:0":
@@ -8,26 +7,9 @@ if device == "cuda:0":
     torch.cuda.set_device(device)
 
 def Eu_dis(x):
-    x = torch.tensor(x, device=device)  # 保持GPU计算
-    dis_mat = torch.cdist(x, x, p=2)  # GPU加速的欧氏距离
-    return dis_mat.cpu().numpy()  # 仅当必要转换
-    # 下面是原代码
-    # """
-    # Calculate the distance among each raw of x
-    # :param x: N X D
-    #             N: the object number
-    #             D: Dimension of the feature
-    # :return: N X N distance matrix
-    # """
-    # x = np.mat(x)
-    # aa = np.sum(np.multiply(x, x), 1)
-    # ab = x * x.T
-    # dist_mat = aa + aa.T - 2 * ab
-    # dist_mat[dist_mat < 0] = 0
-    # dist_mat = np.sqrt(dist_mat)
-    # dist_mat = np.maximum(dist_mat, dist_mat.T)
-    # return dist_mat
-
+    x = torch.tensor(x, device=device)
+    dis_mat = torch.cdist(x, x, p=2)
+    return dis_mat.cpu().numpy()
 
 def feature_concat(normal_col=False, *F_list):
     """
@@ -89,11 +71,6 @@ def generate_G_from_H(H, variable_weight=False):
     :param variable_weight: whether the weight of hyperedge is variable
     :return: G
     """
-    # 新加的代码
-    if isinstance(H, np.ndarray):
-        H = torch.from_numpy(H).to(device)  # 强制转GPU张量
-    #
-
     if type(H) != list:
         return _generate_G_from_H(H, variable_weight)
     else:
@@ -110,37 +87,15 @@ def _generate_G_from_H(H, variable_weight=False):
     :param variable_weight: whether the weight of hyperedge is variable
     :return: G
     """
-    # H = np.array(H)
-    # 如果不是torch，则转换为torch
-    if not isinstance(H, torch.Tensor):
-        if isinstance(H, np.ndarray):
-            H = torch.from_numpy(H)
-        else:
-            H = torch.tensor(H, dtype=torch.float32)  # 处理其他数据类型
-
-    H = H.float().to(device)
+    H = H.float()
     n_edge = H.shape[1]
-
     # the weight of the hyperedge
-    # W = np.ones(n_edge)
     W = torch.ones(n_edge, device=H.device)
-
     # the degree of the node
-    # DV = np.sum(H * W, axis=1)
     DV = torch.sum(H * W, dim=1)
-
     # the degree of the hyperedge
-    # DE = np.sum(H, axis=0)
     DE = torch.sum(H, dim=0)
 
-    # a = []
-    # for i in DE:
-    #     if i == 0:
-    #         a.append(0)
-    #     else:
-    #         a.append(np.power(i, -1))
-    # invDE = np.mat(np.diag(a))
-    ## invDE = np.mat(np.diag(np.power(DE, -1)))  # 708, 708
     invDE = torch.diag(
         torch.where(
             (DE == 0).to(torch.bool),  # 确保条件为布尔类型
@@ -149,34 +104,13 @@ def _generate_G_from_H(H, variable_weight=False):
         )
     ).float()
 
-    # b = []
-    # for i in DV:
-    #     if i == 0:
-    #         b.append(0)
-    #     else:
-    #         b.append(np.power(i, -0.5))
-    # DV2 = np.mat(np.diag(b))
     DV2 = torch.diag(torch.where(DV == 0, torch.zeros_like(DV), torch.pow(DV, -0.5)))
     DV2 = DV2.float()
-    ## DV2 = np.mat(np.diag(np.power(DV, -0.5)))  # 1512, 1512
-    # D_V = DV2 ** -2 + np.eye(len(DV2))
-    # D_V1 = D_V ** -1
-    # W = np.mat(np.diag(W))
 
-    # W = torch.diag(W)
-    # H = np.mat(H)
-    # HT = H.T
     W = torch.diag(W).float()
     HT = H.t().float()
 
-    # if variable_weight:
-    #     DV2_H = DV2 * H
-    #     invDE_HT_DV2 = invDE * HT * DV2
-    #     return DV2_H, W, invDE_HT_DV2
-    # else:
-    #     G = DV2 * H * W * invDE * HT * DV2
-    # G = torch.Tensor(G)
-    ## D_V1 = torch.Tensor(D_V1)
+    # 下面语句需要时间长
     if variable_weight:
         DV2_H = DV2 @ H  # 矩阵乘法[2](@ref)
         invDE_HT_DV2 = invDE @ HT @ DV2
