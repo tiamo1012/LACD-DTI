@@ -30,7 +30,7 @@ if device == "cuda:0":
     torch.set_default_device('cuda')
     torch.cuda.set_device(device)
 
-for name in ["Zheng"]:
+for name in ["NRs"]:
     # for name in ["Luo","Es","GPCRs","ICs","NRs", "Zheng"]:
     # dataName: Luo Es GPCRs ICs NRs Zheng
     print("run on {}".format(name))
@@ -129,7 +129,7 @@ for name in ["Zheng"]:
         # print(f"{epoch} epoch loss  {loss:.4f} train is acc  {train_acc:.4f}, task1 roc is {task1_roc:.4f},")
 
         # 调整：每训练多少次测试一次
-        if epoch % 50 == 0:
+        if epoch % 1 == 0:
             te_acc, te_task1_roc1, te_task1_pr, te_task1_f1 = main_test(model, d, p, test_index, epoch, fold)
         else:
             te_acc, te_task1_roc1, te_task1_pr, te_task1_f1 = 0,0,0,0
@@ -140,24 +140,23 @@ for name in ["Zheng"]:
 
 
     def main_test(model, d, p, test_index, epoch, fold):
-        model.eval()
-        out = model(node_num, features_d, features_p, protein_drug, drug_protein, HyGraph_Drug, HyGraph_protein, test_index, data, HyGraph_Structure_DPP, iftrain=False, d=d, p=p)
+        with torch.no_grad():  # 禁用梯度计算可以提高效率
+            model.eval()
+            out = model(node_num, features_d, features_p, protein_drug, drug_protein, HyGraph_Drug, HyGraph_protein, test_index, data, HyGraph_Structure_DPP, iftrain=False, d=d, p=p)
 
-        # acc1 = (out.argmax(dim=1) == label[test_index].reshape(-1).long()).sum(dtype=float) / torch.tensor(len(test_index), dtype=float)
-        acc1 = (out.argmax(dim=1) == label[test_index].reshape(-1).long()).sum() / torch.tensor(len(test_index))
-        task_roc = get_roc(out, label[test_index])
-        task_pr = get_pr(out, label[test_index])
-        task_f1 = get_f1score(out, label[test_index])
-
-
-        # 原代码下面部分注释起来了的
-        if epoch == epochs-1:
-            f = open(f"{fold}out.txt","w",encoding="utf-8")
-            for o in (out.argmax(dim=1) == label[test_index].reshape(-1)):
-                f.write(f"{o}\n")
-            f.close()
+            # acc1 = (out.argmax(dim=1) == label[test_index].reshape(-1).long()).sum(dtype=float) / torch.tensor(len(test_index), dtype=float)
+            acc1 = (out.argmax(dim=1) == label[test_index].reshape(-1).long()).sum() / torch.tensor(len(test_index))
+            task_roc = get_roc(out, label[test_index])
+            task_pr = get_pr(out, label[test_index])
+            task_f1 = get_f1score(out, label[test_index])
 
 
+            # 原代码下面部分注释起来了的
+            if epoch == epochs-1:
+                f = open(f"{fold}out.txt","w",encoding="utf-8")
+                for o in (out.argmax(dim=1) == label[test_index].reshape(-1)):
+                    f.write(f"{o}\n")
+                f.close()
         return acc1, task_roc, task_pr, task_f1
 
 

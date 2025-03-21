@@ -6,10 +6,12 @@ if device == "cuda:0":
     torch.set_default_device('cuda')
     torch.cuda.set_device(device)
 
+
 def Eu_dis(x):
     x = torch.tensor(x, device=device)
     dis_mat = torch.cdist(x, x, p=2)
     return dis_mat.cpu().numpy()
+
 
 def feature_concat(normal_col=False, *F_list):
     """
@@ -64,63 +66,56 @@ def hyperedge_concat(*H_list):
     return H
 
 
-def generate_G_from_H(H, variable_weight=False):
+def generate_G_from_H(H, W=None, variable_weight=False):
     """
-    calculate G from hypgraph incidence matrix H
-    :param H: hypergraph incidence matrix H
-    :param variable_weight: whether the weight of hyperedge is variable
-    :return: G
+    :param H: 超图关联矩阵 [n_vertex, n_hyperedge]
+    :param W: 超边权重张量 [n_hyperedge] (新增参数)
+    :param variable_weight: 是否保留分块计算能力
     """
     if type(H) != list:
-        return _generate_G_from_H(H, variable_weight)
+        return _generate_G_from_H(H, W, variable_weight)
     else:
         G = []
-        for sub_H in H:
-            G.append(generate_G_from_H(sub_H, variable_weight))
+        for sub_H, sub_W in zip(H, W):  # 支持多组权重
+            G.append(_generate_G_from_H(sub_H, sub_W, variable_weight))
         return G
 
+def _generate_G_from_H(H, W=None, variable_weight=False):
 
-def _generate_G_from_H(H, variable_weight=False):
-    """
-    calculate G from hypgraph incidence matrix H
-    :param H: hypergraph incidence matrix H
-    :param variable_weight: whether the weight of hyperedge is variable
-    :return: G
-    """
+    # 维度检查
+    if W is not None:
+        assert H.shape[1] == W.shape[0], \
+            f"Hyperedge dimension mismatch: H has {H.shape[1]} edges, W has {len(W)} weights"
+
     H = H.float()
     n_edge = H.shape[1]
-    # the weight of the hyperedge
-    W = torch.ones(n_edge, device=H.device)
-    # the degree of the node
-    DV = torch.sum(H * W, dim=1)
-    # the degree of the hyperedge
-    DE = torch.sum(H, dim=0)
 
-    invDE = torch.diag(
-        torch.where(
-            (DE == 0).to(torch.bool),  # 确保条件为布尔类型
-            torch.zeros_like(DE),  # 满足条件的值
-            torch.pow(DE, -1)  # 不满足条件的值
-        )
-    ).float()
+    # 新增权重处理逻辑
+    if W is None:  # 默认等权
+        W = torch.ones(n_edge, device=H.device)
+    elif isinstance(W, (int, float)):  # 标量扩展
+        W = torch.full((n_edge,), W, device=H.device)
+    W = W.to(H.device).float()
 
-    DV2 = torch.diag(torch.where(DV == 0, torch.zeros_like(DV), torch.pow(DV, -0.5)))
-    DV2 = DV2.float()
+    # 节点度计算（加权版本）
+    DV = torch.sum(H * W.unsqueeze(0), dim=1)  # 加权度计算
+    DE = torch.sum(H, dim=0)  # 超边度保持原始
 
-    W = torch.diag(W).float()
+    # 安全除法（保持原始逻辑）
+    invDE = torch.diag(torch.where(DE == 0, torch.zeros_like(DE), DE  ** -1))
+    DV2 = torch.diag(torch.where(DV == 0, torch.zeros_like(DV), DV  ** -0.5))
+
+    # 加权拉普拉斯计算
+    W_mat = torch.diag(W)
     HT = H.t().float()
 
-    # 下面语句需要时间长
     if variable_weight:
-        DV2_H = DV2 @ H  # 矩阵乘法[2](@ref)
+        DV2_H = DV2 @ H
         invDE_HT_DV2 = invDE @ HT @ DV2
-        return DV2_H, W, invDE_HT_DV2
+        return DV2_H, W_mat, invDE_HT_DV2
     else:
-        # 核心公式的矩阵连乘[2,7](@ref)
-        G = DV2 @ H @ W @ invDE @ HT @ DV2
-    G.to(device)
-    return G  # , D_V1
-
+        G = DV2 @ H @ W_mat @ invDE @ HT @ DV2  # 核心公式加入权重
+    return G
 
 def construct_H_with_KNN_from_distance(dis_mat, k_neig, is_probH=True, m_prob=1):
     """

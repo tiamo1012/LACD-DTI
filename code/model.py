@@ -137,9 +137,17 @@ class CHLDTI(nn.Module):
 
         feature_dp = feature_dp.squeeze(1)
 
+        # f_edge, f_feature = constructure_knngraph(data, d, p)
+        # z1, z2, z3, z4, z5, z6 = self.DPP_GCN(feature_dp, HyGraph_Structure_DPP, f_feature, f_edge)
         f_edge, f_feature = constructure_knngraph(data, d, p)
 
-        z1, z2, z3, z4, z5, z6 = self.DPP_GCN(feature_dp, HyGraph_Structure_DPP, f_feature, f_edge)
+        # 使用加权超图特征
+        z1, z2, z3, z4, z5, z6 = self.DPP_GCN(
+            feature_dp,
+            HyGraph_Structure_DPP,  # 已包含权重
+            f_feature,
+            f_edge
+        )
 
         att3 = F.softmax(self.c, dim=0)
         feature_hg = torch.stack((z1, z2, z3), dim=0)
