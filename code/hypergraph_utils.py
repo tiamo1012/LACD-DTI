@@ -56,7 +56,7 @@ def hyperedge_concat(*H_list):
             if H is None:
                 H = h
             else:
-                if type(h) != list:
+                if type(h)!=list:
                     H = np.hstack((H, h))
                 else:
                     tmp = []
@@ -72,7 +72,7 @@ def generate_G_from_H(H, W=None, variable_weight=False):
     :param W: 超边权重张量 [n_hyperedge] (新增参数)
     :param variable_weight: 是否保留分块计算能力
     """
-    if type(H) != list:
+    if type(H)!=list:
         return _generate_G_from_H(H, W, variable_weight)
     else:
         G = []
@@ -80,8 +80,8 @@ def generate_G_from_H(H, W=None, variable_weight=False):
             G.append(_generate_G_from_H(sub_H, sub_W, variable_weight))
         return G
 
-def _generate_G_from_H(H, W=None, variable_weight=False):
 
+def _generate_G_from_H(H, W=None, variable_weight=False):
     # 维度检查
     if W is not None:
         assert H.shape[1] == W.shape[0], \
@@ -102,8 +102,8 @@ def _generate_G_from_H(H, W=None, variable_weight=False):
     DE = torch.sum(H, dim=0)  # 超边度保持原始
 
     # 安全除法（保持原始逻辑）
-    invDE = torch.diag(torch.where(DE == 0, torch.zeros_like(DE), DE  ** -1))
-    DV2 = torch.diag(torch.where(DV == 0, torch.zeros_like(DV), DV  ** -0.5))
+    invDE = torch.diag(torch.where(DE == 0, torch.zeros_like(DE), DE ** -1))
+    DV2 = torch.diag(torch.where(DV == 0, torch.zeros_like(DV), DV ** -0.5))
 
     # 加权拉普拉斯计算
     W_mat = torch.diag(W)
@@ -116,6 +116,7 @@ def _generate_G_from_H(H, W=None, variable_weight=False):
     else:
         G = DV2 @ H @ W_mat @ invDE @ HT @ DV2  # 核心公式加入权重
     return G
+
 
 def construct_H_with_KNN_from_distance(dis_mat, k_neig, is_probH=True, m_prob=1):
     """

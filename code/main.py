@@ -3,6 +3,11 @@ from tqdm import tqdm
 from Structe_DPP_HyperGraph import HyGraph_Matrix_DPP_Structure
 from hypergraph_utils import generate_G_from_H
 from model import *
+import matplotlib
+import matplotlib.pyplot as plt
+
+
+matplotlib.use('Agg')  # 非GUI环境下需添加
 
 warnings.filterwarnings("ignore")
 seed = 47
@@ -20,6 +25,8 @@ epochs = 800  # 限制总训练次数
 reg_loss_co = 0.0002  # 计算loss时使用
 fold = 5  # 写在get_cross代码中的
 
+test_time = 1
+
 dir = "../modelSave"
 
 args['device'] = "cuda:0" if torch.cuda.is_available() else "cpu"
@@ -30,7 +37,7 @@ if device == "cuda:0":
     torch.set_default_device('cuda')
     torch.cuda.set_device(device)
 
-for name in ["NRs"]:
+for name in ["Es"]:
     # for name in ["Luo","Es","GPCRs","ICs","NRs", "Zheng"]:
     # dataName: Luo Es GPCRs ICs NRs Zheng
     print("run on {}".format(name))
@@ -67,7 +74,54 @@ for name in ["NRs"]:
         all_roc = []
         all_pr = []
         all_f1 = []
+        all_mse = []  # 新增MSE存储
+        # 新增绘图数据存储结构
+        fold_metrics = {
+            'te_acc': [],
+            'te_roc': [],
+            'te_pr': [],
+            'te_f1': [],
+            'te_mse': []  # 新增MSE记录
+        }
+
+        # 新增绘图函数
+        def plot_metrics(metrics, fold):
+            plt.figure(figsize=(15, 10))
+
+            epochs = range(len(metrics['te_acc']))
+            plt.subplot(2, 3, 1)
+            plt.plot(epochs, metrics['te_acc'], 'b-')
+            plt.ylim(0.5, 1.0)
+            plt.title(f'Fold {fold} - Accuracy')
+
+            plt.subplot(2, 3, 2)
+            plt.plot(epochs, metrics['te_roc'], 'r-')
+            plt.ylim(0.5, 1.0)
+            plt.title('ROC AUC')
+
+            plt.subplot(2, 3, 3)  # 新增MSE子图位置
+            plt.plot(epochs, metrics['te_mse'], 'c-')
+            plt.ylim(0, 0.5)  # 根据实际情况调整范围
+            plt.title('MSE')
+
+            plt.subplot(2, 3, 4)
+            plt.plot(epochs, metrics['te_pr'], 'g-')
+            plt.ylim(0.5, 1.0)
+            plt.title('PR AUC')
+
+            plt.subplot(2, 3, 5)
+            plt.plot(epochs, metrics['te_f1'], 'm-')
+            plt.ylim(0.5, 1.0)
+            plt.title('F1 Score')
+
+            plt.tight_layout()
+            plt.savefig(f'fold_{fold}_metrics.png')
+            plt.close()
+
         for i in range(len(tr)):
+
+            fold_metrics = {k: [] for k in fold_metrics}
+
             f = open(f"{i}foldtrain.txt", "w", encoding="utf-8")
             train_index = tr[i]
             for train_index_one in tqdm.tqdm(train_index, desc="Writing " + f"{i}foldtrain", dynamic_ncols=True):
@@ -93,8 +147,9 @@ for name in ["NRs"]:
             best_pr = 0
             best_roc = 0
             best_f1 = 0
-            for epoch in tqdm.tqdm(range(epochs), desc="Traing"):
-                loss, train_acc, task1_roc, acc, task1_roc1, task1_pr, task1_f1 = train(model, optim, train_index, test_index, epoch, i)
+            for epoch in tqdm.tqdm(range(epochs), desc="------Traing"):
+                loss, train_acc, task1_roc, acc, task1_roc1, task1_pr, task1_f1 = train(
+                    model, optim, tr[i], te[i], epoch, i, fold_metrics)
                 if acc > best_acc:
                     best_acc = acc
                 if task1_pr > best_pr:
@@ -103,6 +158,8 @@ for name in ["NRs"]:
                     best_roc = task1_roc1
                 if task1_f1 > best_f1:
                     best_f1 = task1_f1
+            if test_time == 1:
+                plot_metrics(fold_metrics, i)
             all_acc.append(best_acc)
             all_roc.append(best_roc)
             all_pr.append(best_pr)
@@ -112,15 +169,17 @@ for name in ["NRs"]:
               f"Aver Pr is:{sum(all_pr) / len(all_pr):.4f} ,Aver f1 is:{sum(all_f1) / len(all_f1):.4f}")
 
 
-    def train(model, optim, train_index, test_index, epoch, fold):
+    def train(model, optim, train_index, test_index, epoch, fold, fold_metrics):
         model.train()
-        out, d, p = model(node_num, features_d, features_p, protein_drug, drug_protein, HyGraph_Drug, HyGraph_protein, train_index, data, HyGraph_Structure_DPP)
+        out, d, p, contrast_loss = model(node_num, features_d, features_p, protein_drug, drug_protein, HyGraph_Drug, HyGraph_protein, train_index, data, HyGraph_Structure_DPP)
 
         # train_acc = (out.argmax(dim=1) == label[train_index].reshape(-1).long()).sum(dtype=float) / torch.tensor(len(train_index), dtype=float)
         train_acc = (out.argmax(dim=1) == label[train_index].reshape(-1).long()).sum() / torch.tensor(len(train_index))
         task1_roc = get_roc(out, label[train_index])
         reg = get_L2reg(model.parameters())
-        loss = F.nll_loss(out, label[train_index].reshape(-1).long()) + reg_loss_co * reg
+
+        # 将对比学习损失加入总损失
+        loss = F.nll_loss(out, label[train_index].reshape(-1).long()) + reg_loss_co * reg + contrast_loss
 
         optim.zero_grad()
         loss.backward()
@@ -129,18 +188,22 @@ for name in ["NRs"]:
         # print(f"{epoch} epoch loss  {loss:.4f} train is acc  {train_acc:.4f}, task1 roc is {task1_roc:.4f},")
 
         # 调整：每训练多少次测试一次
-        if epoch % 1 == 0:
-            te_acc, te_task1_roc1, te_task1_pr, te_task1_f1 = main_test(model, d, p, test_index, epoch, fold)
+        if epoch % test_time == 0:
+            te_acc, te_task1_roc1, te_task1_pr, te_task1_f1, te_mse = main_test(model, d, p, test_index, epoch, fold)
+            if test_time == 1:
+                fold_metrics['te_acc'].append(te_acc.item())
+                fold_metrics['te_roc'].append(te_task1_roc1.item())
+                fold_metrics['te_pr'].append(te_task1_pr.item())
+                fold_metrics['te_f1'].append(te_task1_f1.item())
+                fold_metrics['te_mse'].append(te_mse.item())
         else:
-            te_acc, te_task1_roc1, te_task1_pr, te_task1_f1 = 0,0,0,0
-        # 每次训练之后都进行测试
-        # te_acc, te_task1_roc1, te_task1_pr, te_task1_f1 = main_test(model, d, p, test_index, epoch, fold)
+            te_acc, te_task1_roc1, te_task1_pr, te_task1_f1, te_mse = 0,0,0,0,100
 
-        return loss.item(), train_acc, task1_roc, te_acc, te_task1_roc1, te_task1_pr, te_task1_f1
+        return loss.item(), train_acc.item(), task1_roc.item(), te_acc.item(), te_task1_roc1.item(), te_task1_pr.item(), te_task1_f1.item()
 
 
     def main_test(model, d, p, test_index, epoch, fold):
-        with torch.no_grad():  # 禁用梯度计算可以提高效率
+        with torch.no_grad():  # 这里禁用梯度计算理论上提高效率
             model.eval()
             out = model(node_num, features_d, features_p, protein_drug, drug_protein, HyGraph_Drug, HyGraph_protein, test_index, data, HyGraph_Structure_DPP, iftrain=False, d=d, p=p)
 
@@ -149,7 +212,8 @@ for name in ["NRs"]:
             task_roc = get_roc(out, label[test_index])
             task_pr = get_pr(out, label[test_index])
             task_f1 = get_f1score(out, label[test_index])
-
+            probs = torch.exp(out)  # 将log-softmax转换为概率
+            mse = F.mse_loss(probs[:, 1], label[test_index].float().squeeze())
 
             # 原代码下面部分注释起来了的
             if epoch == epochs-1:
@@ -157,7 +221,7 @@ for name in ["NRs"]:
                 for o in (out.argmax(dim=1) == label[test_index].reshape(-1)):
                     f.write(f"{o}\n")
                 f.close()
-        return acc1, task_roc, task_pr, task_f1
+        return acc1, task_roc, task_pr, task_f1, mse
 
 
     train_indeces, test_indeces = get_cross(dtidata)  # train_indeces=set1 test_indeces=set2

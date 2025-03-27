@@ -2,6 +2,8 @@
 
 from GCN import *
 from loaddata_utils import *
+import torch.nn as nn
+import torch.nn.functional as F
 
 device = "cuda:0" if torch.cuda.is_available() else "cpu"
 if device == "cuda:0":
@@ -34,26 +36,97 @@ class DPP_GCN(nn.Module):
         super(DPP_GCN, self).__init__()
         self.gcn1 = GCN(nfeat, dropout)
         self.gcn2 = GCN(nfeat, dropout)
-
         self.tau = 0.5
         self.alpha = alpha
+        # 新增对比学习投影头
+        self.proj_head = nn.Sequential(
+            nn.Linear(128, 128),
+            nn.ReLU(),
+            nn.Linear(128, 64))
 
     def forward(self, x1, adj1, x2, adj2):
         z1, z2, z3 = self.gcn1(x1, adj1)
         z4, z5, z6 = self.gcn2(x2, adj2)
 
-        return z1, z2, z3, z4, z5, z6
+        # 对比学习计算
+        contrastive_loss = 0
+        if self.training:
+            # 使用最后一层特征进行对比
+            h1 = self.proj_head(z3)
+            h2 = self.proj_head(z6)
+
+            # 计算NT-Xent损失
+            contrastive_loss = self.contrastive_loss(h1, h2)
+        return z1, z2, z3, z4, z5, z6, contrastive_loss
+
+    def contrastive_loss(self, h1, h2):
+        # 归一化特征
+        h1 = F.normalize(h1, dim=1)
+        h2 = F.normalize(h2, dim=1)
+
+        # 计算相似度矩阵
+        sim_matrix = torch.exp(torch.mm(h1, h2.t()) / self.tau)
+
+        # 正样本对在矩阵对角线
+        pos_sim = torch.diag(sim_matrix)
+
+        # 负样本对是其他所有对
+        neg_sim = torch.sum(sim_matrix, dim=1) - pos_sim
+
+        # 计算对比损失
+        loss = -torch.log(pos_sim / (pos_sim + neg_sim)).mean()
+        return loss
+
+
+class CrossAttention(nn.Module):
+    """交叉注意力模块"""
+
+    def __init__(self, feature_dim):
+        super().__init__()
+        self.query = nn.Linear(feature_dim, feature_dim)
+        self.key = nn.Linear(feature_dim, feature_dim)
+        self.value = nn.Linear(feature_dim, feature_dim)
+        self.scale = torch.sqrt(torch.FloatTensor([feature_dim])).to(device)
+
+    def forward(self, drug_feat, protein_feat):
+        # 投影到查询、键、值空间
+        Q = self.query(drug_feat)  # [batch, dim]
+        K = self.key(protein_feat)  # [batch, dim]
+        V = self.value(protein_feat)  # [batch, dim]
+
+        # 计算注意力分数
+        attn_scores = torch.bmm(Q.unsqueeze(1), K.unsqueeze(2)) / self.scale  # [batch, 1, 1]
+        attn_weights = F.softmax(attn_scores, dim=-1)
+
+        # 应用注意力
+        attended = torch.bmm(attn_weights, V.unsqueeze(1))  # [batch, 1, dim]
+        return attended.squeeze(1)
+
+
+class DynamicGate(nn.Module):
+    """动态门控模块"""
+
+    def __init__(self, input_dim):
+        super().__init__()
+        self.gate = nn.Sequential(
+            nn.Linear(input_dim * 2, input_dim),
+            nn.Sigmoid())
+
+    def forward(self, feat1, feat2):
+        concat_feat = torch.cat([feat1, feat2], dim=1)
+        gate_val = self.gate(concat_feat)
+        return gate_val * feat1 + (1 - gate_val) * feat2
 
 
 class MLP(nn.Module):
     def __init__(self, nfeat):
         super(MLP, self).__init__()
         self.MLP = nn.Sequential(
-            nn.Linear(nfeat, 64, bias=False).apply(init),
+            nn.Linear(nfeat, 128, bias=False).apply(init),
             nn.ELU(),
-            nn.Linear(64, 16, bias=False).apply(init),
+            nn.Linear(128, 64, bias=False).apply(init),
             nn.ELU(),
-            nn.Linear(16, 2, bias=False),
+            nn.Linear(64, 2, bias=False),
             nn.LogSoftmax(dim=1))
 
     def forward(self, x):
@@ -65,8 +138,13 @@ class CHLDTI(nn.Module):
     def __init__(self, num_protein, num_drug, num_hidden1, num_hidden2, num_out, dropout=0.5):  # 1512, 708, 512, 128
         super(CHLDTI, self).__init__()
         self.DPP_GCN = DPP_GCN(256, dropout)
-        self.MLP = MLP(256)
+        self.MLP = MLP(128)
         self.alpha = 0.8
+        self.contrastive_weight = 0.1  # 对比学习损失权重
+
+        # 新增模块
+        self.cross_attn = CrossAttention(128)
+        self.dynamic_gate = DynamicGate(128)  # 动态门控
 
         self.linear_d1 = nn.Linear(num_drug, num_hidden1)
         self.linear_d2 = nn.Linear(num_hidden1, num_hidden2)
@@ -76,8 +154,8 @@ class CHLDTI(nn.Module):
         self.linear_p2 = nn.Linear(num_hidden1, num_hidden2)
         self.linear_p3 = nn.Linear(num_hidden2, num_out)
 
-        self.c = nn.Parameter(torch.Tensor((3), 1, 1))
-        self.d = nn.Parameter(torch.Tensor((3), 1, 1))
+        self.c = nn.Parameter(torch.Tensor(3, 1, 1))
+        self.d = nn.Parameter(torch.Tensor(3, 1, 1))
 
         nn.init.constant_(self.c, 1)
         nn.init.constant_(self.d, 1)
@@ -118,7 +196,6 @@ class CHLDTI(nn.Module):
         HyGraph_ToGraph[:node_num_0, :node_num_0] = HyGraph_Drug
         HyGraph_ToGraph[node_num_0:, node_num_0:] = HyGraph_protein
 
-
         adj = HyGraph_ToGraph
         X_conv1 = self.SGC(feature, adj)
         X_conv2 = self.SGC(X_conv1, adj)
@@ -133,18 +210,23 @@ class CHLDTI(nn.Module):
         if iftrain:
             d, p = drug_feature_ht, protein_feature_ht
 
-        feature_dp = torch.cat((d[data[:, :1]], p[data[:, 1:2]]), dim=2)
+        # 修改1: 使用交叉注意力替代简单拼接
+        drug_feat = d[data[:, :1]].squeeze(1)  # [batch, dim]
+        protein_feat = p[data[:, 1:2]].squeeze(1)  # [batch, dim]
 
-        feature_dp = feature_dp.squeeze(1)
+        # 交叉注意力特征融合
+        attended_drug = self.cross_attn(drug_feat, protein_feat)
+        attended_protein = self.cross_attn(protein_feat, drug_feat)
 
-        # f_edge, f_feature = constructure_knngraph(data, d, p)
-        # z1, z2, z3, z4, z5, z6 = self.DPP_GCN(feature_dp, HyGraph_Structure_DPP, f_feature, f_edge)
+        # 原始特征和注意力特征的组合
+        feature_dp = torch.cat([attended_drug, attended_protein], dim=1)
+
         f_edge, f_feature = constructure_knngraph(data, d, p)
 
-        # 使用加权超图特征
-        z1, z2, z3, z4, z5, z6 = self.DPP_GCN(
+        # 修改2: 获取对比学习损失
+        z1, z2, z3, z4, z5, z6, contrast_loss = self.DPP_GCN(
             feature_dp,
-            HyGraph_Structure_DPP,  # 已包含权重
+            HyGraph_Structure_DPP,
             f_feature,
             f_edge
         )
@@ -157,11 +239,13 @@ class CHLDTI(nn.Module):
         feature_knn = torch.stack((z4, z5, z6), dim=0)
         feature_knn = torch.sum((att4 * feature_knn), dim=0)
 
-        feature_stack = torch.cat((feature_hg, feature_knn), dim=1)
-        pred = self.MLP(feature_stack[dateset_index])
+        # 修改3: 动态门控特征融合
+        feature_stack = self.dynamic_gate(feature_hg, feature_knn)  # [batch, 128]
+        pred = self.MLP(feature_stack[dateset_index])  # 输入128维，匹配MLP
 
         if iftrain:
-            return pred, d, p
+            # 将对比学习损失加入总损失
+            return pred, d, p, contrast_loss * self.contrastive_weight
         return pred
 
 
